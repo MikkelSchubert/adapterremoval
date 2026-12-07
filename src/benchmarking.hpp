@@ -167,7 +167,9 @@ protected:
 
 private:
   /** Returns a summary of the current benchmarking results */
-  [[nodiscard]] std::string summarize(uint64_t loops, uint64_t units) const;
+  [[nodiscard]] std::string summarize(uint64_t loops,
+                                      uint64_t units,
+                                      bool failed = false) const;
 
   //! Short description of this benchmark
   const std::string m_description;
