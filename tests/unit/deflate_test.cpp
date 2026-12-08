@@ -535,7 +535,7 @@ TEST_CASE("checked inflate stateless fails on ISIZE mismatch")
 TEST_CASE("checked inflate fails on corrupt block type")
 {
   isal_inflator inflator{ random_text_buffer(1024) };
-  inflator.src.put_u8(19, 0xFF); // nonsense header
+  inflator.src.put_u32(19, 0xDEADBEEF); // nonsense header
 
   REQUIRE_INFLATE_THROWS(inflator, "invalid deflate block");
 }
