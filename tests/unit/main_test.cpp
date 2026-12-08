@@ -19,10 +19,12 @@ struct ConfigureLogListener : Catch::TestEventListenerBase
 
   void testCaseStarting(const Catch::TestCaseInfo& /* testInfo */) override
   {
+    // prevent standard logging in code under test from being shown
     log::set_level(log::level::none);
     log::set_preamble({});
     log::set_colors(false);
     log::set_timestamps(true);
+    log::progress();
   }
 };
 

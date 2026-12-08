@@ -4,8 +4,9 @@
 #pragma once
 
 #include "timer.hpp" // for monotonic_timer
+#include <atomic>    // for atomic_bool, atomic_uint64_t
 #include <cstddef>   // for size_t
-#include <mutex>     // for mutex
+#include <cstdint>   // for uint64_t
 #include <thread>    // for thread
 
 namespace adapterremoval {
@@ -53,7 +54,7 @@ public:
   progress_timer& operator=(progress_timer&&) = delete;
 
 private:
-  /** Starts the loop (if enabled) and hides the cursor */
+  /** Starts printing progress updates, if enabled */
   void start();
   /** Loop function for spinning thread */
   void loop();
@@ -62,10 +63,6 @@ private:
 
   //! The kind of progress messages to be printed
   const progress_type m_type;
-  //! Total number of items processed
-  size_t m_total = 0;
-  //! Number of items processed since last update
-  size_t m_current = 0;
   //! Starting time (in seconds) of the timer.
   monotonic_timer m_timer{};
   //! Time (in seconds) of the last update
@@ -73,10 +70,12 @@ private:
 
   //! Thread used for animated spinner
   std::thread m_spinner{};
-  //! Mutex protecting the following member variables when using a spinner
-  std::mutex m_lock{};
   //! Indicates if the spinner is active
-  bool m_spinning = false;
+  std::atomic_bool m_spinning = false;
+  //! Total number of items processed
+  std::atomic_uint64_t m_total = 0;
+  //! Number of items processed since last update
+  std::uint64_t m_current = 0;
 };
 
 } // namespace adapterremoval

@@ -3,7 +3,6 @@
 #pragma once
 
 #include <cstddef> // for size_t
-#include <ostream> // for ostream
 #include <sstream> // for ostringstream
 #include <string>  // for string
 
@@ -21,10 +20,16 @@ enum class level
   // Error messages for bugs, bad data, likely mistakes, and the like. Errors
   // should always be followed by the program terminating.
   error,
-  // Non-log messages; this is for raw text written to stderr
+  // Disables regular logging when used with log::set_level, but does not
+  // disable `cerr` or `progress` messages
+  none,
+  // Text written as-is to stderr; a final new-line is added if omitted
   cerr,
-  // Disables log messages when used with log::set_level; not usable or messages
-  none
+  // Progress message; the message is assumed to contain no new-lines. This
+  // message will be cleared before any further log messages are printed, and
+  // printed again after those log-messages have been written. Logging an empty
+  // progress message clears any existing progress message.
+  progress,
 };
 
 /**
@@ -41,15 +46,6 @@ public:
   /** Writes the message if the corresponding log-level is enabled */
   ~log_stream();
 
-  /**
-   * Indicates that a message is transient.
-   *
-   * The message is assumed to contain no new-lines. In addition, this message
-   * will be cleared before any further messages are printed. This can only be
-   * used with level::cerr.
-   */
-  log_stream& transient();
-
   /** Writes value to a cache */
   template<typename T>
   log_stream& operator<<(const T& value)
@@ -60,60 +56,57 @@ public:
   }
 
   log_stream(const log_stream&) = delete;
-  log_stream(log_stream&&) noexcept = default;
+  log_stream(log_stream&&) = delete;
   log_stream& operator=(const log_stream&) = delete;
   log_stream& operator=(log_stream&&) = delete;
 
 private:
   //! Log level of the current message
   const level m_level;
-  //! Indicates if the message is transient
-  bool m_transient = false;
   //! Stream for caching log output prior to writing
   std::ostringstream m_stream{};
 };
 
 /**
  * Helper class that captures any output that would otherwise have been written
- * to STDERR. Multiple log_capture objects may be created, but should be
- * destroyed in the same order they were created. For use during testing.
+ * to STDERR, including `set_preamble()`, `cerr()` and `progress()`. By default,
+ * captures DEBUG level output, without colors or timestamps. These settings are
+ * reset to their defaults when the object goes out of scope.
  *
- * By default, captures DEBUG level output, without colors or timestamps.
+ * This class is only intended for testing and only one log_capture object may
+ * exist at a time.
  */
 class log_capture
 {
 public:
   /** Starts capturing log messages */
   log_capture();
-  /** Restores output to stderr and restores previous settings. */
+  /** Restores output to stderr and resets some settings. */
   ~log_capture();
 
   /** Returns all output captured log messages / output written to cerr. */
   std::string str() const { return m_stream.str(); }
 
+  /** Force enable terminal output */
+  void enable_terminal_output() const;
+
+  /** Override terminal width. Implies `enable_terminal_output` */
+  void set_terminal_width(size_t width) const;
+
   log_capture(const log_capture&) = delete;
-  log_capture(log_capture&&) noexcept = default;
+  log_capture(log_capture&&) = delete;
   log_capture& operator=(const log_capture&) = delete;
   log_capture& operator=(log_capture&&) = delete;
 
 private:
-  //! Original log level
-  level m_level{};
-  //! Original colors setting
-  bool m_colors = false;
-  //! Original timestamps setting
-  bool m_timestamps = false;
   //! Stream containing text written using `log_stream`
   std::ostringstream m_stream{};
-  //! Original output stream
-  std::ostream* m_original_stream = nullptr;
 };
 
 /**
- * Writes to stderr (or log_capture); unlike other logging streams, `cerr`
- * does not write a timestamp or a log-level, nor does it add a trailing
- * newline.
- **/
+ * Writes to stderr (or log_capture); does not write level name or timestamps,
+ * but does add a final, trailing newline if one is not already present
+ */
 inline log_stream
 cerr()
 {
@@ -148,6 +141,13 @@ error()
   return log_stream(level::error);
 }
 
+/** Writes a progress message to STDERR */
+inline log_stream
+progress()
+{
+  return log_stream(level::progress);
+}
+
 /** Set message to be logged before the first log message */
 void
 set_preamble(std::string message);
@@ -172,8 +172,16 @@ set_colors(bool enabled);
 void
 set_timestamps(bool enabled);
 
-/** Returns the terminal column width if available, otherwise (size_t)-1 */
+/**
+ * Returns the terminal width, if available, capped for readability. Returns
+ * (size_t)-1 if the terminal width cannot be determined or if there are so few
+ * columns that it is pointless to pretty-print.
+ */
 size_t
 get_terminal_width();
+
+/** Returns true if colored/animated terminal output (STDERR) is allowed */
+bool
+is_fancy_logging_allowed();
 
 } // namespace adapterremoval::log

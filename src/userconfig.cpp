@@ -36,7 +36,7 @@
 #include <string>               // for string, basic_string, operator==, ...
 #include <string_view>          // for string_view
 #include <tuple>                // for get, tuple
-#include <unistd.h>             // for access, isatty, R_OK, STDERR_FILENO
+#include <unistd.h>             // for access, R_OK
 #include <utility>              // for move, pair
 #include <vector>               // for vector
 
@@ -437,21 +437,6 @@ user_supplied_keys(const argparse::parser& argparser, const string_vec& keys)
 
 ////////////////////////////////////////////////////////////////////////////////
 
-bool
-fancy_output_allowed()
-{
-  if (::isatty(STDERR_FILENO)) {
-    // NO_COLOR is checked as suggested by https://no-color.org/
-    const char* no_color = std::getenv("NO_COLOR");
-    const char* term = std::getenv("TERM");
-
-    return (!no_color || no_color[0] == '\0') &&
-           (!term || strcmp(term, "dumb") != 0);
-  }
-
-  return false;
-}
-
 void
 configure_log_levels(const std::string& value, bool fallible = false)
 {
@@ -478,7 +463,7 @@ configure_log_colors(const std::string& colors, bool fallible = false)
   } else if (colors == "never") {
     log::set_colors(false);
   } else if (colors == "auto") {
-    log::set_colors(fancy_output_allowed());
+    log::set_colors(log::is_fancy_logging_allowed());
   } else {
     AR_REQUIRE(fallible, "unhandled log_colors value");
   }
@@ -494,7 +479,7 @@ configure_log_progress(const std::string& progress)
   } else if (progress == "log") {
     return progress_type::simple;
   } else if (progress == "auto") {
-    if (fancy_output_allowed()) {
+    if (log::is_fancy_logging_allowed()) {
       return progress_type::spinner;
     } else {
       return progress_type::simple;

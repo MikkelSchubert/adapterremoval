@@ -2,38 +2,34 @@
 // SPDX-FileCopyrightText: 2011 Stinus Lindgreen <stinus@binf.ku.dk>
 // SPDX-FileCopyrightText: 2014 Mikkel Schubert <mikkelsch@gmail.com>
 #include "progress.hpp"  // declarations
-#include "debug.hpp"     // for AR_FAIL
 #include "logging.hpp"   // for info, log_stream, cerr
 #include "strutils.hpp"  // for format_rough_number, format_thousand_sep
 #include "timeutils.hpp" // for seconds_to_duration
+#include <array>         // for array
 #include <chrono>        // for milliseconds
+#include <cmath>         // for ceil
 #include <cstddef>       // for size_t
-#include <mutex>         // for mutex, unique_lock
-#include <sstream>       // for operator<<, basic_ostream, ostringstream
-#include <string>        // for string, operator<<, basic_string, char_traits
+#include <cstdint>       // for int64_t
+#include <sstream>       // for ostringstream
+#include <string>        // for string
 #include <thread>        // for sleep_for, thread
-#include <vector>        // for vector
 
 namespace adapterremoval {
 
 namespace {
 //! Print progress report every N read
-constexpr size_t REPORT_EVERY_NTH_READ = 1'000'000;
-//! Print an updated progress report roughly every 5 or 10 seconds
-constexpr size_t REPORT_EVERY_NTH_LOOP =
-#ifdef _WIN32
-  5;
-#else
-  10;
-#endif
+constexpr size_t PROGRESS_EVERY_NTH_READ = 1'000'000;
+//! The minimum amount of time spent sleeping in seconds
+constexpr double PROGRESS_MIN_SLEEP_TIME = 0.001;
 
-//! Increment the spinner every time-unit
-constexpr auto SPIN_EVERY =
 #ifdef _WIN32
-  std::chrono::milliseconds(200);
+// A simple ASCII spinner is used, to avoid having to deal with encodings
+constexpr std::array PROGRESS_SPINNER{ ".", "o", "O", "o" };
 #else
-  std::chrono::milliseconds(100);
+constexpr std::array PROGRESS_SPINNER{ "⠙", "⠸", "⢰", "⣠", "⣄", "⡆", "⠇", "⠋" };
 #endif
+//! Increment the spinner every N seconds
+constexpr double PROGRESS_SPIN_RATE = 1.0 / PROGRESS_SPINNER.size();
 
 std::string
 format_progress(size_t total_reads,
@@ -73,39 +69,21 @@ progress_timer::~progress_timer()
 void
 progress_timer::increment(size_t inc)
 {
-  switch (m_type) {
-    case progress_type::none: {
-      m_total += inc;
-      break;
+  m_total += inc;
+
+  if (m_type == progress_type::simple) {
+    m_current += inc;
+
+    if (m_current >= PROGRESS_EVERY_NTH_READ) {
+      const double current_time = m_timer.duration();
+      log::info() << format_progress(m_total,
+                                     current_time,
+                                     m_current,
+                                     current_time - m_last_time);
+
+      m_current = 0;
+      m_last_time = current_time;
     }
-
-    case progress_type::simple: {
-      m_total += inc;
-      m_current += inc;
-
-      if (m_current >= REPORT_EVERY_NTH_READ) {
-        const double current_time = m_timer.duration();
-        log::info() << format_progress(m_total,
-                                       current_time,
-                                       m_current,
-                                       current_time - m_last_time);
-
-        m_current = 0;
-        m_last_time = current_time;
-      }
-
-      break;
-    }
-
-    case progress_type::spinner: {
-      const std::unique_lock lock{ m_lock };
-
-      m_total += inc;
-      break;
-    }
-
-    default:
-      AR_FAIL("invalid progress report type");
   }
 }
 
@@ -130,27 +108,24 @@ progress_timer::start()
 void
 progress_timer::loop()
 {
-  double last_time = 0;
   size_t last_reads = 0;
+  size_t current_reads = 0;
+  double current_time = m_timer.duration();
+  double last_time = current_time;
+  double next_time = current_time + 1.0;
 
-  const std::vector<std::string> symbols =
-#ifdef _WIN32
-    // A simple ASCII spinner is used, to avoid having to deal with encodings
-    { ".", "o", "O", "o", "." };
-#else
-    { "⠙", "⠸", "⢰", "⣠", "⣄", "⡆", "⠇", "⠋" };
-#endif
-  auto symbol_it = symbols.begin();
-  std::string last_message;
+  auto symbol_it = PROGRESS_SPINNER.begin();
+  std::string last_message = "Initializing...";
 
-  for (size_t loop = 0;; loop++) {
-    std::this_thread::sleep_for(SPIN_EVERY);
+  while (m_spinning) {
+    if (next_time - current_time > PROGRESS_MIN_SLEEP_TIME) {
+      double loops_left =
+        std::ceil((next_time - current_time) / PROGRESS_SPIN_RATE);
+      double next_in = (next_time - current_time) / loops_left;
+      auto sleep_for = static_cast<int64_t>(std::ceil(next_in * 1'000));
 
-    double current_time = 0;
-    size_t current_reads = 0;
+      std::this_thread::sleep_for(std::chrono::milliseconds(sleep_for));
 
-    {
-      const std::unique_lock lock{ m_lock };
       if (m_spinning) {
         current_time = m_timer.duration();
         current_reads = m_total;
@@ -159,32 +134,37 @@ progress_timer::loop()
       }
     }
 
-    if (loop % REPORT_EVERY_NTH_LOOP == 0) {
+    if (next_time - current_time <= PROGRESS_MIN_SLEEP_TIME) {
       last_message = format_progress(current_reads,
                                      current_time,
                                      current_reads - last_reads,
                                      current_time - last_time);
+
+      // prevent rapidly firing updates
+      next_time = std::ceil(current_time);
+      if (next_time - current_time < 0.5) {
+        next_time += 1.0;
+      }
+
       last_reads = current_reads;
       last_time = current_time;
     }
 
-    log::cerr().transient() << *symbol_it++ << " " << last_message;
+    log::progress() << *symbol_it++ << " " << last_message;
 
-    if (symbol_it == symbols.end()) {
-      symbol_it = symbols.begin();
+    if (symbol_it == PROGRESS_SPINNER.end()) {
+      symbol_it = PROGRESS_SPINNER.begin();
     }
   }
+
+  log::progress(); // clear progress message
 }
 
 void
 progress_timer::stop()
 {
   if (m_spinner.joinable()) {
-    {
-      const std::unique_lock lock{ m_lock };
-      m_spinning = false;
-    }
-
+    m_spinning = false;
     m_spinner.join();
   }
 }

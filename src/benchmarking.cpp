@@ -38,7 +38,7 @@ constexpr uint64_t BENCHMARK_MIN_TIME_NS = 5'000'000'000;
 //! Benchmark loops shorter than this number of nanoseconds cannot be measured
 constexpr uint64_t BENCHMARK_CUTOFF_TIME_NS = 10'000;
 //! Number of nanoseconds between terminal updates
-constexpr uint64_t BENCHMARK_UPDATE_INTERVAL_NS = 50'000'000;
+constexpr uint64_t BENCHMARK_UPDATE_INTERVAL_NS = 100'000'000;
 
 using clock = std::chrono::steady_clock;
 using time_point = std::chrono::time_point<clock>;
@@ -251,11 +251,15 @@ benchmarker::run(const benchmarker_input& input_1,
     header = true;
   }
 
+  const bool print_progress = log::is_fancy_logging_allowed();
+
   static_assert(BENCHMARK_BURN_IN != 0); // units is assumed to be set below
   uint64_t units = std::numeric_limits<uint64_t>::max();
   for (size_t i = 1; i <= BENCHMARK_BURN_IN; ++i) {
-    log::cerr().transient() << "\r\033[K" << std::setw(23) << m_description
-                            << " burn-in: " << i << " of " << BENCHMARK_BURN_IN;
+    if (print_progress) {
+      log::progress() << std::setw(23) << m_description << " burn-in: " << i
+                      << " of " << BENCHMARK_BURN_IN;
+    }
 
     setup(input_1, input_2);
     units = execute(input_1, input_2);
@@ -281,7 +285,10 @@ benchmarker::run(const benchmarker_input& input_1,
       m_durations.push_back(duration);
 
       if (since_update >= BENCHMARK_UPDATE_INTERVAL_NS) {
-        log::cerr() << "\r\033[K" << summarize(loops, units);
+        if (print_progress) {
+          log::progress() << summarize(loops, units);
+        }
+
         since_update %= BENCHMARK_UPDATE_INTERVAL_NS;
       }
     } while (m_durations.size() < BENCHMARK_MAX_LOOPS &&
@@ -290,17 +297,20 @@ benchmarker::run(const benchmarker_input& input_1,
                elapsed >= m_durations.size() * BENCHMARK_CUTOFF_TIME_NS)));
   } while ((loops < 2 * m_durations.size()) && grubbs_test_prune(m_durations));
 
-  if (arithmetic_mean(m_durations) < BENCHMARK_CUTOFF_TIME_NS) {
-    log::error() << "Benchmark " << log_escape(m_description)
-                 << " has a too short running time; increase `--head` or use a "
-                    "larger input file before running this benchmark";
-    return false;
+  if (print_progress) {
+    log::progress(); // clear progress
   }
 
-  log::cerr() << "\r\033[K";
-  std::cout << summarize(loops, units) << std::endl;
+  const bool failed = arithmetic_mean(m_durations) < BENCHMARK_CUTOFF_TIME_NS;
+  if (failed) {
+    log::warn() << "Benchmark " << log_escape(m_description)
+                << " has a too short running time; increase `--head` or use a "
+                   "larger input file before running this benchmark";
+  }
 
-  return true;
+  std::cout << summarize(loops, units, failed) << std::endl;
+
+  return !failed;
 }
 
 bool
@@ -327,7 +337,7 @@ benchmarker::setup(const benchmarker_input& /* input_1 */,
 }
 
 std::string
-benchmarker::summarize(uint64_t loops, uint64_t units) const
+benchmarker::summarize(uint64_t loops, uint64_t units, bool failed) const
 {
   const std::array<size_t, 7> COLUMN_WIDTHS{ 23, 8, 8, 8, 6, 5, 8 };
   std::array<std::string, COLUMN_WIDTHS.size()> values{
@@ -340,7 +350,11 @@ benchmarker::summarize(uint64_t loops, uint64_t units) const
     stringify(loops - m_durations.size()),
   };
 
-  if (!m_durations.empty()) {
+  if (failed) {
+    for (size_t i = 1; i < 5; ++i) {
+      values.at(i) = "NA";
+    }
+  } else if (!m_durations.empty()) {
     auto rates = m_durations;
     for (auto& duration : rates) {
       duration = (units * 1'000'000'000) / std::max<uint64_t>(1'000, duration);
