@@ -627,7 +627,8 @@ userconfig::userconfig()
 
   //////////////////////////////////////////////////////////////////////////////
   argparser.add("--threads", "N")
-    .help("Maximum number of threads")
+    .help("The number of compute threads. In addition to these, a small number "
+          "of threads are used solely for I/O operations")
     .bind_u32(&max_threads)
     .with_default(2)
     .with_minimum(1);

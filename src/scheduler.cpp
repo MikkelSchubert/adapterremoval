@@ -3,7 +3,7 @@
 #include "scheduler.hpp" // declarations
 #include "debug.hpp"     // for AR_REQUIRE, AR_FAIL
 #include "logging.hpp"   // for error, log_stream, debug
-#include <algorithm>     // for pop_heap, push_heap
+#include <algorithm>     // for pop_heap, push_heap, count_if
 #include <cstddef>       // for size_t
 #include <exception>     // for exception
 #include <functional>    // for greater
@@ -283,13 +283,19 @@ scheduler::run(unsigned worker_threads, unsigned io_threads)
     sch->main_loop(type);
   };
 
+  const unsigned total_io_steps =
+    std::count_if(m_steps.begin(), m_steps.end(), [](const auto& s) {
+      return s->ordering() == processing_order::ordered_io;
+    });
+
   try {
     // CPU bound threads. The current thread executes one of them
     for (unsigned i = 0; i < worker_threads - 1; ++i) {
       threads.emplace_back(run_wrapper, this, threadtype::cpu);
     }
 
-    // IO only threads (optional)
+    // IO only threads (optional); start no more than are actually needed
+    io_threads = std::min<unsigned>(io_threads, total_io_steps);
     for (unsigned i = 0; i < io_threads; ++i) {
       threads.emplace_back(run_wrapper, this, threadtype::io);
     }
