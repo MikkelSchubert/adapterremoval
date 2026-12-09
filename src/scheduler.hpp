@@ -346,7 +346,7 @@ public:
    * Runs the pipeline with at least one worker thread (compute and IO) and
    * zero or more IO-only threads; return false on error.
    **/
-  bool run(unsigned worker_threads, unsigned io_threads = 2);
+  bool run(unsigned worker_threads, unsigned io_threads = 4);
 
   scheduler(const scheduler&) = delete;
   scheduler(scheduler&&) = delete;

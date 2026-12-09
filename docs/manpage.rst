@@ -46,7 +46,7 @@ For detailed documentation, please see
 
 .. option:: --threads n
 
-    Maximum number of threads. Defaults to 2.
+    The number of compute threads. In addition to these, a small number of threads are used solely for I/O operations. Defaults to 2.
 
 .. option:: --simd name
 
