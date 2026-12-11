@@ -258,8 +258,8 @@ private:
    * @param seq1_len The (unpadded) length of seq1.
    * @param seq2 Second sequence to align (mate 2 or adapter).
    * @param seq2_len The (unpadded) length of seq2.
-   * @param min_offset Search for alignments from this offset.
-   * @param max_offset Search for alignments until and including this offset.
+   * @param offset Search for alignments from this offset.
+   * @param end_offset Search for alignments until and including this offset.
    * @return true if a better alignment was found
    */
   bool pairwise_align_sequences(alignment_info& alignment,
@@ -267,11 +267,11 @@ private:
                                 size_t seq1_len,
                                 const char* seq2,
                                 size_t seq2_len,
-                                int min_offset,
-                                int max_offset) const;
+                                int offset,
+                                int end_offset) const;
 
   /** Sets the user-facing adapter ID and prioritizes adapter sequences */
-  void update_index(alignment_info& alignment, int max_offset);
+  void update_index(alignment_info& alignment, bool adapter_overlap);
   /** Sets alignment type ("bad", "good", etc.) based on thresholds */
   void update_flags(alignment_info& alignment, bool supports_merge) const;
 

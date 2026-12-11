@@ -1120,7 +1120,7 @@ TEST_CASE("Adapter-skipping for SE adapters", "[alignment::single_end]")
   CHECK(align("AAAAAA") == ALN().length(6).adapter_id(2).is_good());
 }
 
-TEST_CASE("Adapter-skipping for PE adapters", "[alignment::single_end]")
+TEST_CASE("Adapter-skipping for PE adapters", "[alignment::paired_end]")
 {
   const adapter_set adapters = {
     { "AAAAA", "AAAAA" },
@@ -1140,6 +1140,55 @@ TEST_CASE("Adapter-skipping for PE adapters", "[alignment::single_end]")
         ALN().length(10).offset(-5).adapter_id(0).is_good());
   CHECK(align("AAAAAA", "TTTTTT") ==
         ALN().length(12).offset(-6).adapter_id(3).is_good());
+}
+
+// Tests for bug where PE adapters after the first would be skipped due to the
+// maximum possible score for adapter (pairs) being underestimated.
+TEST_CASE("Adapter-skipping for PE adapters considers mate overlap",
+          "[alignment::paired_end]")
+{
+  const unsigned max_shift = GENERATE(0U, 2U);
+  const std::string insert = "AGCTTCAGGACTTGCAATCG";
+  const fastq read1{ "R1", insert + "TT" };
+  const fastq read2{ "R2", "GG" + insert };
+
+  const string_view_pair right{ "TTTT", "CCCC" };
+  const string_view_pair wrong{ "AAAA", "GGGG" };
+  const int adapter_id = GENERATE(0, 1);
+  const adapter_set adapters{
+    adapter_id == 0 ? right : wrong,
+    adapter_id == 1 ? right : wrong,
+  };
+
+  // The wrong adapters yield alignment with score 16, greater than the former
+  //   const auto max_score = std::min<int>(read1.length(), adapter1.length()) +
+  //                          std::min<int>(read2.length(), adapter2.length());
+  const alignment_info expected =
+    ALN().offset(-2).length(24).adapter_id(adapter_id).is_good();
+  REQUIRE(align_paired_ended_sequences(read1, read2, adapters, max_shift) ==
+          expected);
+}
+
+// Test for bug where optimization intended to skip repeated work would misfire
+TEST_CASE("Later PE adapters when read 1 is longer than read 2",
+          "[alignment::paired_end]")
+{
+  const std::string insert = "AGCTTCAGGACTTGCAATCG";
+  const fastq read1{ "R1", insert + "TTTTTTTTTT" };
+  const fastq read2{ "R2", insert };
+
+  const string_view_pair right{ "TTTTTTTTTT", "CCCC" };
+  const string_view_pair wrong{ "AACATTGATA", "GGGG" };
+  const int adapter_id = GENERATE(0, 1);
+  const adapter_set adapters{
+    adapter_id == 0 ? right : wrong,
+    adapter_id == 1 ? right : wrong,
+  };
+
+  sequence_aligner aligner{ adapters, PARAMETERIZE_IS, 1.0 / 6.0 };
+  const auto result = aligner.align_paired_end(read1, read2, 0);
+  REQUIRE(result ==
+          ALN().offset(0).length(30).adapter_id(adapter_id).is_good());
 }
 
 TEST_CASE("Adapter-sorting for SE adapters", "[alignment::single_end]")
@@ -1163,7 +1212,7 @@ TEST_CASE("Adapter-sorting for SE adapters", "[alignment::single_end]")
   REQUIRE(align("AAAAA").adapter_id() == 0); // pos 0
 }
 
-TEST_CASE("Adapter-sorting for PE adapters", "[alignment::single_end]")
+TEST_CASE("Adapter-sorting for PE adapters", "[alignment::paired_end]")
 {
   const adapter_set adapters = {
     { "AAAAA", "TTTTT" },
@@ -1182,6 +1231,52 @@ TEST_CASE("Adapter-sorting for PE adapters", "[alignment::single_end]")
   REQUIRE(align("AAAAA").adapter_id() == 0); // pos 1
   REQUIRE(align("AAAAA").adapter_id() == 0); // pos 1; swap
   REQUIRE(align("AAAAA").adapter_id() == 0); // pos 0
+}
+
+///////////////////////////////////////////////////////////////////////////////
+//
+
+TEST_CASE("Alignments are evaluated using alignment_info::is_better_than",
+          "[alignment::single_end]")
+{
+  auto [id1, id2, mismatches, n_ambiguous, adapter1, adapter2] = GENERATE(
+    // prefer the first, equally good match (score 10 vs 10)
+    std::make_tuple(0, 0, 0, 0, "AAAAAAAAAAT", "AAAAAAAAAAC"),
+    // prefer a higher score #1 (score 10 vs 8)
+    std::make_tuple(0, 1, 0, 0, "AAAAAAAAAA", "AAAATAAAAA"),
+    // prefer a higher score #2 (score 10 vs 9)
+    std::make_tuple(0, 1, 0, 0, "AAAAAAAAAA", "AAAANAAAAA"),
+    // prefer a higher score #3 (score 10 vs 9)
+    std::make_tuple(0, 1, 0, 0, "AAAAAAAAAA", "AAAAAAAAA"),
+    // prefer a longer alignment #1: An N vs nothing (score 9 vs 9)
+    std::make_tuple(0, 1, 0, 1, "AAAANAAAAA", "AAAAAAAAA"),
+    // prefer a longer alignment #2: Match - mismatch vs nothing (score 8 vs 8)
+    std::make_tuple(0, 1, 1, 0, "AAAATAAAAA", "AAAAAAAA"),
+    // prefer a longer alignment #3: Match - mismatch vs N (score 8 vs 8)
+    std::make_tuple(0, 1, 1, 0, "AAAATAAAAA", "AAAANAAAA"),
+    // prefer called mismatch to multiple uncalled bases (score 8 vs 8)
+    std::make_tuple(0, 1, 1, 0, "AAAATAAAAA", "AAAANNAAAA"));
+
+  auto adapter_id = id1;
+  if (GENERATE(true, false)) {
+    std::swap(adapter1, adapter2);
+    adapter_id = id2;
+  }
+
+  CAPTURE(adapter1, adapter2);
+  const adapter_set adapters{ { adapter1, {} }, { adapter2, {} } };
+  const fastq read{ "Rec", "AAAAAAAAAA" };
+
+  sequence_aligner aligner{ adapters, PARAMETERIZE_IS, 1.0 / 6.0 };
+  const alignment_info expected = ALN()
+                                    .offset(0)
+                                    .length(10)
+                                    .n_mismatches(mismatches)
+                                    .n_ambiguous(n_ambiguous)
+                                    .adapter_id(adapter_id)
+                                    .is_good();
+  const auto result = aligner.align_single_end(read, 2);
+  REQUIRE(result == expected);
 }
 
 ///////////////////////////////////////////////////////////////////////////////
