@@ -18,27 +18,45 @@
 
 namespace adapterremoval {
 
+namespace {
+
+/**
+ * Returns inclusive range of offsets which may produce alignments with a better
+ * score than the specified value. Returns [max, min] if no such offsets exist.
+ */
+std::pair<int, int>
+candidate_offsets(const int score,
+                  const size_t seq1_len,
+                  const size_t seq2_len,
+                  const int min_offset,
+                  const int max_offset)
+{
+  // `alignment_info::is_better_than` prefers longer alignments when the score
+  // is identical, so the alignment must involve at least one more base than
+  // a positive `score` to be a possible better alignment
+  const int min_overlap = std::max(0, score) + 1;
+  // The overlap is at most min(seq1_len, seq2_len) for any offset
+  if (static_cast<int>(std::min(seq1_len, seq2_len)) < min_overlap) {
+    return { std::numeric_limits<int>::max(), std::numeric_limits<int>::min() };
+  }
+
+  return { std::max(min_offset, min_overlap - static_cast<int>(seq2_len)),
+           std::min(max_offset, static_cast<int>(seq1_len) - min_overlap) };
+}
+
+} // namespace
+
 bool
 sequence_aligner::pairwise_align_sequences(alignment_info& alignment,
                                            const char* seq1,
                                            const size_t seq1_len,
                                            const char* seq2,
                                            const size_t seq2_len,
-                                           const int min_offset,
-                                           const int max_offset) const
+                                           int offset,
+                                           int end_offset) const
 {
-  int offset =
-    // The alignment must involve at least one base from seq2,
-    std::max({ min_offset,
-               -static_cast<int>(seq2_len) + 1,
-               // but there's no point aligning pairs too short to matter. This
-               // currently only applies to --adapter-table mode.
-               alignment.score() - static_cast<int>(seq2_len) });
-  // Alignments involving fewer than `score` bases are not interesting, since
-  // the maximum possible score is `length` when all bases match
-  int end_offset =
-    std::min(max_offset,
-             static_cast<int>(seq1_len) - std::max(1, alignment.score()));
+  AR_REQUIRE(offset > -static_cast<int>(seq2_len) &&
+             end_offset < static_cast<int>(seq1_len));
 
   bool alignment_found = false;
   for (; offset <= end_offset; ++offset) {
@@ -70,9 +88,12 @@ sequence_aligner::pairwise_align_sequences(alignment_info& alignment,
       alignment = current;
       alignment_found = true;
 
-      end_offset =
-        std::min(end_offset,
-                 static_cast<int>(seq1_len) - std::max(1, alignment.score()));
+      end_offset = candidate_offsets(alignment.score(),
+                                     seq1_len,
+                                     seq2_len,
+                                     offset,
+                                     end_offset)
+                     .second;
     }
   }
 
@@ -80,7 +101,8 @@ sequence_aligner::pairwise_align_sequences(alignment_info& alignment,
 }
 
 void
-sequence_aligner::update_index(alignment_info& alignment, const int max_offset)
+sequence_aligner::update_index(alignment_info& alignment,
+                               const bool adapter_overlap)
 {
   // Convert prioritized adapter index to user-supplied index
   int index = alignment.adapter_id();
@@ -89,7 +111,7 @@ sequence_aligner::update_index(alignment_info& alignment, const int max_offset)
     alignment.m_adapter_id = m_adapters.at(index).adapter_id;
 
     // Prioritize alignments if they involve adapter sequence
-    if (alignment.m_offset < max_offset) {
+    if (adapter_overlap) {
       m_adapters.at(index).hits++;
 
       while (index > 0 &&
@@ -313,8 +335,19 @@ sequence_aligner::align_single_end(const fastq& read, unsigned max_shift)
   for (const auto& it : m_adapters) {
     const std::string_view adapter = it.adapter1;
     if (it.unique == unique_adapter::never ||
-        it.unique == unique_adapter::paired_end || adapter.empty() ||
-        std::min<int>(read.length(), adapter.length()) < alignment.score()) {
+        it.unique == unique_adapter::paired_end) {
+      ++adapter_id;
+      continue;
+    }
+
+    // Skip adapters that cannot produce a better alignment at any offset
+    const auto [first_offset, last_offset] =
+      candidate_offsets(alignment.score(),
+                        read.length(),
+                        adapter.length(),
+                        -static_cast<int>(max_shift),
+                        std::numeric_limits<int>::max());
+    if (first_offset > last_offset) {
       ++adapter_id;
       continue;
     }
@@ -332,8 +365,8 @@ sequence_aligner::align_single_end(const fastq& read, unsigned max_shift)
                                  read.length(),
                                  adapter_data,
                                  adapter.length(),
-                                 -static_cast<int>(max_shift),
-                                 read.length())) {
+                                 first_offset,
+                                 last_offset)) {
       alignment.m_adapter_id = adapter_id;
     }
 
@@ -341,7 +374,7 @@ sequence_aligner::align_single_end(const fastq& read, unsigned max_shift)
   }
 
   // All single-end alignments involves adapter sequence
-  update_index(alignment, std::numeric_limits<int>::max());
+  update_index(alignment, true);
   update_flags(alignment, false);
 
   return alignment;
@@ -353,7 +386,7 @@ sequence_aligner::align_paired_end(const fastq& read1,
                                    unsigned max_shift)
 {
   int adapter_id = 0;
-  int max_adapter_offset = std::numeric_limits<int>::min();
+  bool adapter_overlap = false;
   alignment_info alignment;
 
   for (const auto& it : m_adapters) {
@@ -365,25 +398,7 @@ sequence_aligner::align_paired_end(const fastq& read1,
     const std::string_view adapter1 = it.adapter1;
     const std::string_view adapter2 = it.adapter2;
 
-    const auto max_score = std::min<int>(read1.length(), adapter1.length()) +
-                           std::min<int>(read2.length(), adapter2.length());
-    // Shifting may align additional bases, depending on read lengths
-    if (max_score + static_cast<int>(max_shift) < alignment.score()) {
-      ++adapter_id;
-      continue;
-    }
-
-    m_buffer.clear();
-    m_buffer += adapter2;
-    m_buffer += read1.sequence();
-    m_buffer.append(m_padding, 'N');
-    m_buffer += read2.sequence();
-    m_buffer += adapter1;
-    m_buffer.append(m_padding, 'N');
-
-    const char* sequence1 = m_buffer.data();
     const size_t sequence1_len = adapter2.length() + read1.length();
-    const char* sequence2 = m_buffer.data() + sequence1_len + m_padding;
     const size_t sequence2_len = adapter1.length() + read2.length();
 
     // Only consider alignments where at least one nucleotide from each read
@@ -401,26 +416,55 @@ sequence_aligner::align_paired_end(const fastq& read1,
 
     // Only check for end/end overlaps during the first alignment; subsequent
     // alignments need only consider offsets involving the current adapters
-    const int max_offset =
-      static_cast<int>(adapter_id ? adapter2.length() : sequence1_len) - 1;
+    int max_offset = static_cast<int>(sequence1_len) - 1;
+    if (adapter_id != 0) {
+      const auto difference =
+        read1.length() - std::min(read1.length(), read2.length());
+      max_offset =
+        static_cast<int>(adapter2.length()) + static_cast<int>(difference) - 1;
+    }
+
+    // Skip adapters that cannot produce a better alignment at any offset
+    const auto [first_offset, last_offset] =
+      candidate_offsets(alignment.score(),
+                        sequence1_len,
+                        sequence2_len,
+                        min_offset,
+                        max_offset);
+    if (first_offset > last_offset) {
+      ++adapter_id;
+      continue;
+    }
+
+    m_buffer.clear();
+    m_buffer += adapter2;
+    m_buffer += read1.sequence();
+    m_buffer.append(m_padding, 'N');
+    m_buffer += read2.sequence();
+    m_buffer += adapter1;
+    m_buffer.append(m_padding, 'N');
+
+    const char* sequence1 = m_buffer.data();
+    const char* sequence2 = m_buffer.data() + sequence1_len + m_padding;
 
     if (pairwise_align_sequences(alignment,
                                  sequence1,
                                  sequence1_len,
                                  sequence2,
                                  sequence2_len,
-                                 min_offset,
-                                 max_offset)) {
+                                 first_offset,
+                                 last_offset)) {
       alignment.m_adapter_id = adapter_id;
       // Convert the alignment into an alignment between read 1 & 2 only
       alignment.m_offset -= adapter2.length();
-      max_adapter_offset = adapter2.length();
+      adapter_overlap = alignment.m_offset < 0 ||
+                        alignment.m_offset + read2.length() < read1.length();
     }
 
     adapter_id++;
   }
 
-  update_index(alignment, max_adapter_offset);
+  update_index(alignment, adapter_overlap);
   // A PE alignment where one read is empty equates to a SE alignment, so
   // merging is only permitted between two non-empty reads
   update_flags(alignment, read1.length() > 0 && read2.length() > 0);
